@@ -101,9 +101,9 @@ jobs:
           git pull --rebase origin main
           git push
 
-      # 9. Zenodo (Sundays, or any manual run)
+# 9. Zenodo (Sundays, or any manual run). Not gated on git changes,
+      #    so a failed publish gets retried instead of being forgotten.
       - name: Publish dataset to Zenodo
-        if: steps.changes.outputs.changed == 'true'
         env:
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
         run: |
