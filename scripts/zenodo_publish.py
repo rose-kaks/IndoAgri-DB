@@ -238,8 +238,15 @@ def find_existing_draft():
         return None
 
     for dep in r.json():
-        if str(dep.get("conceptrecid")) == ZENODO_CONCEPT_ID:
+        if str(dep.get("conceptrecid")) != ZENODO_CONCEPT_ID:
+            continue
+        # Only a genuine unpublished draft is reusable.
+        if dep.get("submitted") is False or dep.get("state") == "unsubmitted":
             return dep
+        print(
+            f"[INFO] Ignoring deposition {dep.get('id')} "
+            f"(state={dep.get('state')}, submitted={dep.get('submitted')})"
+        )
     return None
 
 
