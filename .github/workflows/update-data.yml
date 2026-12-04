@@ -1,4 +1,3 @@
-
 name: Update IndoAgri Dataset
 
 on:
@@ -25,38 +24,35 @@ jobs:
     timeout-minutes: 120
 
     steps:
-      # ------------------------------------------
-      # 1. Checkout repository
-      # ------------------------------------------
-
+      # 1. Checkout
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # ------------------------------------------
-      # 2. Setup Python
-      # ------------------------------------------
-
+      # 2. Python
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
 
-      # ------------------------------------------
-      # 3. Install dependencies
-      # ------------------------------------------
-
+      # 3. Dependencies
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # ------------------------------------------
-      # 4. Run IndoAgri data pipeline
-      # ------------------------------------------
+      # 4. TEMPORARY: check the runner can reach data.gov.in
+      #    Delete this step once Agmarknet works.
+      - name: Test data.gov.in reachability
+        continue-on-error: true
+        run: |
+          curl -s -o /dev/null -w "data.gov.in -> HTTP %{http_code}\n" --max-time 30 \
+            "https://api.data.gov.in/resource/9ef84268-d588-465a-a308-a864a43d0070?api-key=${{ secrets.DATA_GOV_IN_API_KEY }}&format=json&limit=1" \
+            || echo "data.gov.in -> curl failed (exit $?)"
 
+      # 5. Pipeline
       - name: Run IndoAgri data pipeline
         env:
           DATA_GOV_IN_API_KEY: ${{ secrets.DATA_GOV_IN_API_KEY }}
@@ -65,59 +61,54 @@ jobs:
           SCHEMES_API_KEY: ${{ secrets.SCHEMES_API_KEY }}
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
-          # Scheduled runs use caches.
-          # --force only when requested manually.
-
+          set -o pipefail
           if [ "${{ inputs.force }}" = "true" ]; then
-            python main.py --force
+            python main.py --force 2>&1 | tee pipeline.log
           else
-            python main.py
+            python main.py 2>&1 | tee pipeline.log
           fi
 
-      # ------------------------------------------
-      # 5. Check for dataset changes
-      # ------------------------------------------
+      # 6. Make failed sources visible instead of a silent green run
+      - name: Flag failed sources
+        if: always()
+        run: |
+          if [ -f pipeline.log ] && grep -q "| ERROR" pipeline.log; then
+            echo "::warning::One or more data sources failed. Check the pipeline step logs."
+            grep "| ERROR" pipeline.log | head -n 10
+          fi
 
+      # 7. Check for dataset changes
       - name: Check for dataset changes
         id: changes
         run: |
           git add data/processed data/reference data/metadata
-
-          # Only actual dataset changes trigger a release.
-          # Metadata-only changes do not trigger Zenodo.
-
           if git diff --cached --quiet -- data/processed data/reference; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
             echo "No dataset changes detected."
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
             echo "Dataset changes detected."
-
             git diff --cached --stat -- data/processed data/reference | tail -n 15
           fi
 
-      # ------------------------------------------
-      # 6. Commit updated datasets
-      # ------------------------------------------
-
+      # 8. Commit (daily, whenever data changed)
       - name: Commit updated datasets
         if: steps.changes.outputs.changed == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git commit -m "chore: update agriculture datasets ($(date -u +%F))"
-
           git pull --rebase origin main
           git push
 
-      # ------------------------------------------
-      # 7. Publish dataset to Zenodo
-      # ------------------------------------------
-
+      # 9. Zenodo (Sundays, or any manual run)
       - name: Publish dataset to Zenodo
         if: steps.changes.outputs.changed == 'true'
         env:
           ZENODO_TOKEN: ${{ secrets.ZENODO_TOKEN }}
         run: |
-          python scripts/zenodo_publish.py
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] || [ "$(date -u +%u)" = "7" ]; then
+            python scripts/zenodo_publish.py
+          else
+            echo "Skipping Zenodo (weekly publish only; today is not Sunday)."
+          fi
